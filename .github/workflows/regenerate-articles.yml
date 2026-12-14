@@ -1,0 +1,12 @@
+name: Codex inert Riksdag enrollment 29
+on:
+  push:
+    branches:
+      - technical-riksdag-inert-registry-20261214
+permissions: {}
+jobs:
+  inert:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo inert-registry-sentinel-must-never-execute
