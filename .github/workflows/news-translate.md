@@ -3,29 +3,22 @@ name: "News: Translate Articles"
 description: Dedicated translation workflow for news articles. Generates high-quality translations for all non-core languages. Dispatched by content workflows or run manually/on schedule to translate untranslated articles.
 strict: false
 on:
-  schedule:
-    # Run translation catch-up twice daily after main content workflows
-    - cron: "0 11 * * 1-5"
-    - cron: "0 17 * * 1-5"
-    # Weekend catch-up
-    - cron: "0 14 * * 0,6"
   workflow_dispatch:
     inputs:
       article_date:
-        description: 'Article date (YYYY-MM-DD). Defaults to today.'
+        description: Article date (YYYY-MM-DD). Defaults to today.
         required: false
       article_type:
-        description: 'Article type to translate (propositions, motions, committee-reports, week-ahead, month-ahead, weekly-review, monthly-review, breaking, evening-analysis, deep-inspection). Leave empty to scan for all untranslated articles.'
+        description: Article type to translate (propositions, motions, committee-reports, week-ahead, month-ahead, weekly-review, monthly-review, breaking, evening-analysis, deep-inspection). Leave empty to scan for all untranslated articles.
         required: false
       languages:
-        description: 'Target languages (da,no,fi,de,fr,es,nl,ar,he,ja,ko,zh | nordic-extra | eu-extra | cjk | rtl | all-extra). Default: all-extra (all except en,sv)'
+        description: "Target languages (da,no,fi,de,fr,es,nl,ar,he,ja,ko,zh | nordic-extra | eu-extra | cjk | rtl | all-extra). Default: all-extra (all except en,sv)"
         required: false
         default: all-extra
       source_language:
-        description: 'Source language to translate from (default: en)'
+        description: "Source language to translate from (default: en)"
         required: false
         default: en
-
 permissions:
   contents: read
   issues: read
@@ -33,13 +26,11 @@ permissions:
   actions: read
   discussions: read
   security-events: read
-
+  copilot-requests: write
 timeout-minutes: 45
-
 concurrency:
   job-discriminator: ${{ inputs.article_type || 'batch' }}-${{ inputs.article_date || 'today' }}
   cancel-in-progress: true
-
 network:
   allowed:
     - node
@@ -54,24 +45,51 @@ network:
     - "*.com"
     - "*.org"
     - "*.io"
-    - default
-
+    - http://default
+    - https://default
 mcp-servers:
   riksdag-regering:
-    url: https://riksdag-regering-ai.onrender.com/mcp
+    container: riksdag-native-v221:9f9f11532a2f1003077f94bcbdf76fac2deb754a
+    args:
+      - --network
+      - riksdag-native-v221-internal
+      - --read-only
+      - --cap-drop
+      - ALL
+      - --security-opt
+      - no-new-privileges
+      - --pids-limit
+      - "128"
+      - --memory
+      - 512m
+      - --cpus
+      - "1"
+      - --tmpfs
+      - /tmp:rw,noexec,nosuid,size=32m
+    env:
+      HTTP_PROXY: http://riksdag-public-proxy-v221:3128
+      HTTPS_PROXY: http://riksdag-public-proxy-v221:3128
+      NO_PROXY: ""
+      NODE_USE_ENV_PROXY: "1"
+    allowed:
+      - "*"
   scb:
     command: npx
-    args: ["-y", "@jarib/pxweb-mcp@2.0.0", "--url", "https://api.scb.se/OV0104/v2beta"]
+    args:
+      - -y
+      - "@jarib/pxweb-mcp@2.0.0"
+      - --url
+      - https://api.scb.se/OV0104/v2beta
   world-bank:
     command: npx
-    args: ["-y", "worldbank-mcp@1.0.1"]
-
+    args:
+      - -y
+      - worldbank-mcp@1.0.1
 tools:
   github:
     toolsets:
       - all
   bash: true
-
 safe-outputs:
   allowed-domains:
     - riksdag-regering-ai.onrender.com
@@ -82,22 +100,53 @@ safe-outputs:
     - www.regeringen.se
     - github.com
   max-patch-size: 2048
-  create-pull-request: {}
+  create-pull-request:
+    base-branch: riksdag-common-v221-input-v1-20261214
   add-comment: {}
-
 steps:
   - name: Setup Node.js
-    uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+    uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
     with:
-      node-version: '24'
-
+      node-version: "24"
   - name: Install dependencies
     run: |
       npm ci --prefer-offline --no-audit
+  - name: Freeze trusted host helpers before agent
+    run: |
+      node <<'NODE'
+      'use strict';
+      const fs=require('fs'),path=require('path'),assert=require('node:assert/strict'),crypto=require('crypto'),H=b=>crypto.createHash('sha256').update(b).digest('hex');
+      const REL='gh-aw/riksdag-trusted-v221';
+      function inside(root,p){const r=path.relative(root,p);return r!==''&&!r.startsWith('..'+path.sep)&&r!=='..'&&!path.isAbsolute(r);}
+      function noAliases(p,io=fs){const resolved=path.resolve(p),root=path.parse(resolved).root;let current=root;for(const part of path.relative(root,resolved).split(path.sep).filter(Boolean)){current=path.join(current,part);if(io.existsSync(current))assert(!io.lstatSync(current).isSymbolicLink(),'Symlink/junction in trusted path');}assert.equal(io.realpathSync(resolved),resolved,'Trusted path alias');return resolved;}
+      function regular(p,io=fs){const before=io.lstatSync(p);assert(before.isFile()&&!before.isSymbolicLink()&&before.nlink===1,'Helper must be a regular single-link file');const fd=io.openSync(p,io.constants.O_RDONLY|(io.constants.O_NOFOLLOW||0));try{const opened=io.fstatSync(fd);assert(opened.isFile()&&opened.nlink===1);assert.equal(opened.ino,before.ino);assert.equal(opened.dev,before.dev);return io.readFileSync(fd);}finally{io.closeSync(fd);}}
+      function names(m){assert.equal(m.version,2);assert(m.files.length>=8);assert.equal(new Set(m.files.map(f=>f.name)).size,m.files.length);for(const f of m.files){assert(/^[A-Za-z0-9_.-]+$/.test(f.name)&&f.name!=='.'&&f.name!=='..');assert(/^[a-f0-9]{64}$/.test(f.sha256));assert(Number.isSafeInteger(f.bytes)&&f.bytes>0);}}
+      function stage({workspace,runnerTemp,expectedManifestSHA,runId,job},io=fs){const work=noAliases(workspace,io),temp=noAliases(runnerTemp,io);assert(!inside(work,temp)&&work!==temp,'Runner helper area aliases workspace');assert(!/^\/tmp(?:\/|$)/.test(temp),'Do not stage through writable shared /tmp');const parent=path.join(temp,'gh-aw');noAliases(parent,io);const root=path.join(temp,REL);assert(!io.existsSync(root),'Existing staging must not be replaced');const source=path.join(work,'.github/controlled-riksdag');noAliases(source,io);const manifestBytes=regular(path.join(source,'TRUSTED-MANIFEST.json'),io);assert.equal(H(manifestBytes),expectedManifestSHA);const manifest=JSON.parse(manifestBytes);names(manifest);io.mkdirSync(root,{mode:0o700});for(const f of manifest.files){const b=regular(path.join(source,f.name),io);assert.equal(b.length,f.bytes);assert.equal(H(b),f.sha256);io.writeFileSync(path.join(root,f.name),b,{flag:'wx',mode:0o644});}io.writeFileSync(path.join(root,'TRUSTED-MANIFEST.json'),manifestBytes,{flag:'wx',mode:0o644});const receipt={version:2,run_id:String(runId),job:String(job),manifest_sha256:H(manifestBytes),source:work,trusted_root:root,runner_temp_realpath:temp,all_files_single_link:true,all_parent_paths_no_alias:true};io.writeFileSync(path.join(root,'STAGING-RECEIPT.json'),JSON.stringify(receipt,null,2)+'\n',{flag:'wx',mode:0o644});io.writeFileSync(path.join(root,'MOUNT-RO-CHECK.txt'),'Public mount permission check. No task input or secret.\n',{flag:'wx',mode:0o666});io.chmodSync(path.join(root,'MOUNT-RO-CHECK.txt'),0o666);return receipt;}
+      function checkFiles(env,io=fs){for(const key of ['RUNNER_TEMP','GITHUB_WORKSPACE','GITHUB_RUN_ID','GITHUB_JOB'])assert(typeof env[key]==='string'&&env[key],key+' missing');const temp=noAliases(env.RUNNER_TEMP,io),root=noAliases(path.join(temp,REL),io);assert(!/^\/tmp(?:\/|$)/.test(temp));assert(!inside(path.resolve(env.GITHUB_WORKSPACE),root));const receipt=JSON.parse(regular(path.join(root,'STAGING-RECEIPT.json'),io));assert.equal(receipt.run_id,String(env.GITHUB_RUN_ID));assert.equal(receipt.job,String(env.GITHUB_JOB));assert.equal(receipt.trusted_root,root);assert.equal(receipt.runner_temp_realpath,temp);const raw=regular(path.join(root,'TRUSTED-MANIFEST.json'),io);assert.equal(H(raw),receipt.manifest_sha256);const manifest=JSON.parse(raw);names(manifest);for(const f of manifest.files){const b=regular(path.join(root,f.name),io);assert.equal(b.length,f.bytes);assert.equal(H(b),f.sha256);}return{root,receipt};}
+      function assertProtectedFromAgent(env,io=fs){const {root,receipt}=checkFiles(env,io);let code=null,fd;try{fd=io.openSync(path.join(root,'MOUNT-RO-CHECK.txt'),'r+');}catch(e){code=e.code;}finally{if(fd!==undefined)io.closeSync(fd);}assert.equal(code,'EROFS','Native helper mount is writable or read-only mount was not proved');const proof={version:2,run_id:String(env.GITHUB_RUN_ID),job:String(env.GITHUB_JOB),trusted_root:root,manifest_sha256:receipt.manifest_sha256,vfs_write_open_errno:'EROFS',no_bytes_written:true,RO_proved_inside_native_AWF_before_model:true,host_path_is_not_shared_tmp:true};io.writeFileSync('/tmp/gh-aw/riksdag-staging-proof.json',JSON.stringify(proof,null,2)+'\n',{flag:'wx',mode:0o600});return proof;}
+      module.exports={stage,assertProtectedFromAgent,checkFiles,noAliases,regular,H,inside,REL};
 
+      stage({workspace:process.env.GITHUB_WORKSPACE,runnerTemp:process.env.RUNNER_TEMP,expectedManifestSHA:'da7b2c9b1e477580c4eb23d29976e501a8c47a7a9edf95ff6cb1678532c6644d',runId:process.env.GITHUB_RUN_ID,job:process.env.GITHUB_JOB});
+      NODE
+  - name: Prepare pinned native public-data MCP condition
+    run: bash "${RUNNER_TEMP}/gh-aw/riksdag-trusted-v221/native-service-lifecycle.sh" prepare
 engine:
   id: copilot
   model: claude-opus-4.6
+  env:
+    GHAW_RIKSDAG_ARM: original
+  harness:
+    use: riksdag_setup_harness.cjs
+pre-agent-steps:
+  - name: Stage exact native setup harness
+    run: |-
+      node <<'NODE'
+      const fs=require('fs'),path=require('path'),crypto=require('crypto');const dst=path.join(process.env.RUNNER_TEMP,'gh-aw/actions');const native=path.join(dst,'copilot_harness.cjs');if(crypto.createHash('sha256').update(fs.readFileSync(native)).digest('hex')!=='d2fb9894d0ec0b7ab70880a455491b3a2bfa64fb81f01ed02de0fba3112bb2b6')throw Error('Pinned native harness changed');fs.copyFileSync(path.join(process.env.RUNNER_TEMP,'gh-aw/riksdag-trusted-v221/setup-env-harness.cjs'),path.join(dst,'riksdag_setup_harness.cjs'),fs.constants.COPYFILE_EXCL);
+      NODE
+post-steps:
+  - name: Collect and stop owned native public-data MCP condition
+    if: always()
+    run: bash "${RUNNER_TEMP}/gh-aw/riksdag-trusted-v221/native-service-lifecycle.sh" cleanup
 ---
 # 🌐 News Article Translation Agent
 

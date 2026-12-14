@@ -17,7 +17,7 @@
 # @license Apache-2.0
 
 # Route through MCP gateway (direct HTTPS fails in AWF sandbox)
-export MCP_SERVER_URL="http://host.docker.internal:80/mcp/riksdag-regering"
+export MCP_SERVER_URL="http://awmg-mcpg:8080/mcp/riksdag-regering"
 
 # Extract auth token using node (repo runtime — no python3 dependency)
 _MCP_CONFIG_PATH="${GH_AW_MCP_CONFIG:-/home/runner/.copilot/mcp-config.json}"
