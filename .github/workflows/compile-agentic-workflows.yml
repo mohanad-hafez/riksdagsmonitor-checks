@@ -1,0 +1,12 @@
+name: Codex inert Riksdag full48 enrollment 04
+on:
+  push:
+    branches:
+      - technical-riksdag-full48-inert-registry-20261214
+permissions: {}
+jobs:
+  inert:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo full48-inert-sentinel-must-never-execute
